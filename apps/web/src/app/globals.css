@@ -1,0 +1,20 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --font-sans: "Manrope";
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  @apply bg-background bg-grain text-foreground;
+}
+
+* {
+  @apply border-border;
+}
+
