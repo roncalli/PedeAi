@@ -11,12 +11,12 @@ export async function GET(request: Request) {
   if (isMerchantRole(auth.profile.role) && !isAdminRole(auth.profile.role)) {
     const { data: ownedStores } = await supabase.from("stores").select("id").eq("owner_profile_id", auth.profile.id);
     storeIds = (ownedStores ?? []).map((store) => store.id);
-    if (!storeIds.length) return NextResponse.json({ orders: [] });
+    if (!storeIds.length) return NextResponse.json({ orders: [], deliveries: [], stores: [], couriers: [], courierLocations: [] });
   }
 
   let ordersQuery = supabase
     .from("orders")
-    .select("id, store_id, status, payment_status, payment_method, total_cents, created_at")
+    .select("id, store_id, status, payment_status, payment_method, total_cents, created_at, delivery_address")
     .order("created_at", { ascending: false })
     .limit(20);
   let deliveriesQuery = supabase
@@ -26,19 +26,19 @@ export async function GET(request: Request) {
     .limit(20);
   let storesQuery = supabase.from("stores").select("id, name");
   let couriersQuery = supabase.from("profiles").select("id, full_name, role").eq("role", "courier");
+  let courierLocationsQuery = supabase.from("courier_locations").select("profile_id, delivery_id, latitude, longitude, accuracy_meters, updated_at");
 
   if (storeIds.length) {
     ordersQuery = ordersQuery.in("store_id", storeIds);
     storesQuery = storesQuery.in("id", storeIds);
   }
 
-  const [{ data: orders, error: ordersError }, { data: deliveries, error: deliveriesError }, { data: stores, error: storesError }, { data: couriers, error: couriersError }] =
-    await Promise.all([ordersQuery, deliveriesQuery, storesQuery, couriersQuery]);
+  const [{ data: orders, error: ordersError }, { data: deliveries, error: deliveriesError }, { data: stores, error: storesError }, { data: couriers, error: couriersError }, { data: courierLocations, error: courierLocationsError }] =
+    await Promise.all([ordersQuery, deliveriesQuery, storesQuery, couriersQuery, courierLocationsQuery]);
 
-  if (ordersError || deliveriesError || storesError || couriersError) {
+  if (ordersError || deliveriesError || storesError || couriersError || courierLocationsError) {
     return NextResponse.json({ error: "Failed to load admin orders." }, { status: 500 });
   }
 
-  return NextResponse.json({ orders, deliveries, stores, couriers });
+  return NextResponse.json({ orders, deliveries, stores, couriers, courierLocations });
 }
-

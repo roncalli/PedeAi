@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createServerSupabaseAdminClient, getAuthenticatedProfile, isAdminRole, isMerchantRole } from "@/lib/supabase";
+import { recordAdminAudit } from "@/lib/server-audit";
 
 export async function POST(request: Request) {
   const auth = await getAuthenticatedProfile(request);
@@ -28,5 +29,29 @@ export async function POST(request: Request) {
   if (error) return NextResponse.json({ error: error.message }, { status: 400 });
 
   const { data } = supabase.storage.from("merchant-assets").getPublicUrl(filePath);
-  return NextResponse.json({ publicUrl: data.publicUrl, path: filePath });
+  const normalizedType = entityType === "stores" ? "store" : "product";
+  const { data: asset, error: assetError } = await supabase
+    .from("media_assets")
+    .insert({
+      entity_type: normalizedType,
+      entity_id: entityId,
+      bucket_name: "merchant-assets",
+      storage_path: filePath,
+      public_url: data.publicUrl,
+      created_by_profile_id: auth.profile.id,
+    })
+    .select("id, public_url, storage_path")
+    .single();
+
+  if (assetError) return NextResponse.json({ error: assetError.message }, { status: 400 });
+
+  await recordAdminAudit({
+    actorProfileId: auth.profile.id,
+    action: "media_asset_uploaded",
+    entityType: normalizedType,
+    entityId,
+    metadata: { mediaAssetId: asset.id, path: filePath },
+  });
+
+  return NextResponse.json({ publicUrl: asset.public_url, path: asset.storage_path, assetId: asset.id });
 }

@@ -25,6 +25,12 @@ export async function GET(request: Request) {
     return NextResponse.json({ error: "Failed to load courier deliveries." }, { status: 500 });
   }
 
-  return NextResponse.json({ available, mine });
-}
+  const orderIds = [...new Set([...(available ?? []).map((item) => item.order_id), ...(mine ?? []).map((item) => item.order_id)])];
+  const { data: orders, error: ordersError } = await supabase
+    .from("orders")
+    .select("id, store_id, delivery_address, status")
+    .in("id", orderIds);
+  if (ordersError) return NextResponse.json({ error: "Failed to load courier deliveries." }, { status: 500 });
 
+  return NextResponse.json({ available, mine, orders: orders ?? [] });
+}

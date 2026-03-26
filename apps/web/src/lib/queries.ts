@@ -148,7 +148,7 @@ export async function createOrder(
     couponCode?: string;
     items: { productId: string; quantity: number }[];
     notes?: string;
-    address: { street: string; neighborhood: string; city: string; number?: string };
+    address: { street: string; neighborhood: string; city: string; number?: string; latitude?: number; longitude?: number };
     distanceKm?: number;
   },
 ) {
@@ -263,10 +263,20 @@ export async function updateAdminProfileRole(accessToken: AccessToken, profileId
 
 export async function getAdminOrders(accessToken: AccessToken) {
   return apiFetch<{
-    orders: Array<{ id: string; store_id: string; status: string; payment_status: string; payment_method: string; total_cents: number; created_at: string }>;
+    orders: Array<{
+      id: string;
+      store_id: string;
+      status: string;
+      payment_status: string;
+      payment_method: string;
+      total_cents: number;
+      created_at: string;
+      delivery_address: Record<string, unknown> | null;
+    }>;
     deliveries: Array<{ id: string; order_id: string; courier_profile_id: string | null; status: string; tracking: Array<Record<string, unknown>> | null; updated_at: string }>;
     stores: Array<{ id: string; name: string }>;
     couriers: Array<{ id: string; full_name: string; role: string }>;
+    courierLocations: Array<{ profile_id: string; delivery_id: string | null; latitude: number; longitude: number; accuracy_meters: number | null; updated_at: string }>;
   }>("/api/admin/orders", accessToken);
 }
 
@@ -294,13 +304,32 @@ export async function uploadAdminAsset(accessToken: AccessToken, input: { entity
     throw new Error(error.error ?? "Upload failed.");
   }
 
-  return response.json() as Promise<{ publicUrl: string; path: string }>;
+  return response.json() as Promise<{ publicUrl: string; path: string; assetId: string }>;
+}
+
+export async function getAdminAuditLogs(accessToken: AccessToken, limit = 50) {
+  return apiFetch<{
+    logs: Array<{ id: string; actor_profile_id: string | null; action: string; entity_type: string; entity_id: string; metadata: Record<string, unknown>; created_at: string }>;
+  }>(`/api/admin/audit-logs?limit=${limit}`, accessToken);
+}
+
+export async function getAdminMediaAssets(accessToken: AccessToken, entityType: "store" | "product", entityId: string) {
+  return apiFetch<{
+    assets: Array<{ id: string; entity_type: string; entity_id: string; public_url: string; storage_path: string; sort_order: number; created_at: string }>;
+  }>(`/api/admin/media-assets?entityType=${entityType}&entityId=${entityId}`, accessToken);
+}
+
+export async function deleteAdminMediaAsset(accessToken: AccessToken, mediaAssetId: string) {
+  return apiFetch<{ ok: boolean }>(`/api/admin/media-assets/${mediaAssetId}`, accessToken, {
+    method: "DELETE",
+  });
 }
 
 export async function getCourierDeliveries(accessToken: AccessToken) {
   return apiFetch<{
     available: Array<{ id: string; order_id: string; status: string; courier_profile_id: string | null; updated_at: string }>;
     mine: Array<{ id: string; order_id: string; status: string; courier_profile_id: string | null; tracking: Array<Record<string, unknown>> | null; updated_at: string }>;
+    orders: Array<{ id: string; store_id: string; status: string; delivery_address: Record<string, unknown> | null }>;
   }>("/api/courier/deliveries", accessToken);
 }
 
@@ -308,5 +337,15 @@ export async function updateCourierDelivery(accessToken: AccessToken, deliveryId
   return apiFetch<{ ok: boolean }>(`/api/courier/deliveries/${deliveryId}`, accessToken, {
     method: "PATCH",
     body: JSON.stringify({ action }),
+  });
+}
+
+export async function updateCourierLocation(
+  accessToken: AccessToken,
+  payload: { deliveryId?: string | null; latitude: number; longitude: number; accuracyMeters?: number | null; heading?: number | null; speedMps?: number | null },
+) {
+  return apiFetch<{ location: { profile_id: string; delivery_id: string | null; latitude: number; longitude: number } }>("/api/courier/location", accessToken, {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }

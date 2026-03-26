@@ -5,12 +5,14 @@ import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
+import { buildOsmEmbedUrl, estimateEtaMinutes, haversineKm } from "@/lib/geo";
 import {
   createAdminCoupon,
   createAdminProduct,
   createAdminStore,
   deleteAdminCoupon,
   deleteAdminProduct,
+  getAdminAuditLogs,
   getAdminCoupons,
   getAdminFees,
   getAdminOrders,
@@ -33,22 +35,8 @@ export default function AdminPage() {
   const queryClient = useQueryClient();
   const [storeForm, setStoreForm] = useState({ name: "", slug: "", description: "", neighborhood: "", phone: "" });
   const [productForm, setProductForm] = useState({ storeId: "", name: "", description: "", priceCents: "0", category: "" });
-  const [feeForm, setFeeForm] = useState({
-    storeId: "",
-    commissionPercent: "12",
-    flatFeeCents: "",
-    logisticsPricingMode: "neighborhood" as "neighborhood" | "distance_km",
-    baseDeliveryFeeCents: "500",
-    pricePerKmCents: "",
-  });
-  const [couponForm, setCouponForm] = useState({
-    code: "",
-    scope: "store" as "store" | "platform",
-    type: "percent" as "fixed" | "percent",
-    value: "10",
-    minimumOrderCents: "0",
-    storeId: "",
-  });
+  const [feeForm, setFeeForm] = useState({ storeId: "", commissionPercent: "12", flatFeeCents: "", logisticsPricingMode: "neighborhood" as "neighborhood" | "distance_km", baseDeliveryFeeCents: "500", pricePerKmCents: "" });
+  const [couponForm, setCouponForm] = useState({ code: "", scope: "store" as "store" | "platform", type: "percent" as "fixed" | "percent", value: "10", minimumOrderCents: "0", storeId: "" });
 
   const snapshotQuery = useQuery({ queryKey: ["admin-snapshot", accessToken], queryFn: () => getAdminSnapshot(accessToken), enabled: Boolean(accessToken) });
   const storesQuery = useQuery({ queryKey: ["admin-stores", accessToken], queryFn: () => getAdminStores(accessToken), enabled: Boolean(accessToken) });
@@ -57,9 +45,22 @@ export default function AdminPage() {
   const couponsQuery = useQuery({ queryKey: ["admin-coupons", accessToken], queryFn: () => getAdminCoupons(accessToken), enabled: Boolean(accessToken) });
   const profilesQuery = useQuery({ queryKey: ["admin-profiles", accessToken], queryFn: () => getAdminProfiles(accessToken), enabled: Boolean(accessToken && profile?.role === "admin") });
   const ordersQuery = useQuery({ queryKey: ["admin-orders", accessToken], queryFn: () => getAdminOrders(accessToken), enabled: Boolean(accessToken) });
+  const auditQuery = useQuery({ queryKey: ["admin-audit-logs", accessToken], queryFn: () => getAdminAuditLogs(accessToken), enabled: Boolean(accessToken && profile?.role === "admin") });
 
   const storeIds = useMemo(() => storesQuery.data?.stores.map((store) => store.id) ?? [], [storesQuery.data]);
   const realtimeEvents = useRealtimeOrderFeed(Boolean(accessToken), storeIds);
+  const deliveriesByOrder = new Map((ordersQuery.data?.deliveries ?? []).map((delivery) => [delivery.order_id, delivery]));
+  const courierLocationsByProfile = new Map((ordersQuery.data?.courierLocations ?? []).map((location) => [location.profile_id, location]));
+
+  const liveTrackedDelivery = (ordersQuery.data?.deliveries ?? []).find((delivery) => delivery.courier_profile_id && courierLocationsByProfile.has(delivery.courier_profile_id));
+  const liveOrder = liveTrackedDelivery ? ordersQuery.data?.orders.find((order) => order.id === liveTrackedDelivery.order_id) : null;
+  const liveCourierLocation = liveTrackedDelivery?.courier_profile_id ? courierLocationsByProfile.get(liveTrackedDelivery.courier_profile_id) : null;
+  const destinationLat = Number(liveOrder?.delivery_address?.latitude ?? NaN);
+  const destinationLng = Number(liveOrder?.delivery_address?.longitude ?? NaN);
+  const liveDistanceKm = liveCourierLocation && Number.isFinite(destinationLat) && Number.isFinite(destinationLng)
+    ? haversineKm({ lat: Number(liveCourierLocation.latitude), lng: Number(liveCourierLocation.longitude) }, { lat: destinationLat, lng: destinationLng })
+    : null;
+  const liveEta = liveDistanceKm !== null ? estimateEtaMinutes(liveDistanceKm) : null;
 
   const invalidateAdmin = async () => {
     await Promise.all([
@@ -70,6 +71,7 @@ export default function AdminPage() {
       queryClient.invalidateQueries({ queryKey: ["admin-coupons"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-profiles"] }),
       queryClient.invalidateQueries({ queryKey: ["admin-orders"] }),
+      queryClient.invalidateQueries({ queryKey: ["admin-audit-logs"] }),
     ]);
   };
 
@@ -136,20 +138,20 @@ export default function AdminPage() {
     );
   }
 
-  const deliveriesByOrder = new Map((ordersQuery.data?.deliveries ?? []).map((delivery) => [delivery.order_id, delivery]));
-
   return (
     <main className="mx-auto min-h-screen max-w-7xl px-4 py-8 sm:px-6">
       <section className="rounded-[32px] border bg-card p-6 shadow-soft">
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-extrabold">Painel Administrativo</h1>
-            <p className="mt-2 max-w-3xl text-sm text-foreground/70">Operações, escopos por papel, pricing, catálogo e despacho em um único painel.</p>
+            <p className="mt-2 max-w-3xl text-sm text-foreground/70">Operações, auditoria humana, catálogo, pricing, mídia e despacho em um único painel.</p>
             <p className="mt-2 text-sm text-secondary">Sessão atual: {profile?.role ?? "customer"}</p>
           </div>
-          <Button asChild variant="outline">
-            <Link href="/">Voltar ao app</Link>
-          </Button>
+          <div className="flex gap-3">
+            <Button asChild variant="outline"><Link href="/admin/media">Mídia</Link></Button>
+            <Button asChild variant="outline"><Link href="/courier">Courier</Link></Button>
+            <Button asChild variant="outline"><Link href="/">Voltar ao app</Link></Button>
+          </div>
         </div>
       </section>
 
@@ -177,7 +179,7 @@ export default function AdminPage() {
                     <option value="admin">admin</option>
                     <option value="courier">courier</option>
                   </select>
-                  <span className="text-xs text-foreground/60">Atualize o papel para testar os escopos reais do painel.</span>
+                  <span className="text-xs text-foreground/60">Troque o papel para validar os escopos reais do sistema.</span>
                 </div>
               </div>
             ))}
@@ -260,14 +262,13 @@ export default function AdminPage() {
             <Button onClick={() => productMutation.mutate()} disabled={productMutation.isPending}>Criar produto</Button>
           </div>
           <div className="mt-6 space-y-3">
-            {productsQuery.data?.products.map((product) => (
+            {productsQuery.data?.products.slice(0, 8).map((product) => (
               <div key={product.id} className="rounded-2xl bg-muted p-4">
                 <input className="w-full rounded-xl border bg-background px-3 py-2 outline-none" defaultValue={product.name} onBlur={(event) => productUpdateMutation.mutate({ id: product.id, payload: { name: event.target.value } })} />
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
                   <input className="rounded-xl border bg-background px-3 py-2 outline-none" defaultValue={product.category ?? ""} onBlur={(event) => productUpdateMutation.mutate({ id: product.id, payload: { category: event.target.value } })} />
                   <input className="rounded-xl border bg-background px-3 py-2 outline-none" defaultValue={String(product.price_cents)} onBlur={(event) => productUpdateMutation.mutate({ id: product.id, payload: { priceCents: Number(event.target.value) } })} />
                 </div>
-                <textarea className="mt-3 min-h-20 w-full rounded-xl border bg-background px-3 py-2 outline-none" defaultValue={product.description ?? ""} onBlur={(event) => productUpdateMutation.mutate({ id: product.id, payload: { description: event.target.value } })} />
                 <div className="mt-3 flex gap-3">
                   <Button variant="outline" onClick={() => productUpdateMutation.mutate({ id: product.id, payload: { isActive: !product.is_active } })}>
                     {product.is_active ? "Desativar" : "Ativar"}
@@ -306,7 +307,7 @@ export default function AdminPage() {
             <Button onClick={() => couponMutation.mutate()} disabled={couponMutation.isPending}>Criar cupom</Button>
           </div>
           <div className="mt-6 space-y-3">
-            {couponsQuery.data?.coupons.map((coupon) => (
+            {couponsQuery.data?.coupons.slice(0, 8).map((coupon) => (
               <div key={coupon.id} className="rounded-2xl bg-muted p-4">
                 <input className="w-full rounded-xl border bg-background px-3 py-2 outline-none" defaultValue={coupon.code} onBlur={(event) => couponUpdateMutation.mutate({ id: coupon.id, payload: { code: event.target.value } })} />
                 <div className="mt-3 grid gap-3 sm:grid-cols-2">
@@ -376,31 +377,39 @@ export default function AdminPage() {
         </article>
 
         <article className="rounded-[28px] border bg-card p-6 shadow-soft">
-          <h2 className="text-xl font-bold">Timeline operacional</h2>
-          <div className="mt-4 space-y-3">
-            {ordersQuery.data?.deliveries.flatMap((delivery) => {
-              const tracking = Array.isArray(delivery.tracking) ? delivery.tracking : [];
-              if (!tracking.length) {
-                return [
-                  <div key={delivery.id} className="rounded-2xl bg-muted p-4 text-sm">
-                    <p className="font-semibold">Pedido {delivery.order_id.slice(0, 8)}</p>
-                    <p className="text-foreground/70">Ainda sem eventos manuais de dispatch.</p>
-                  </div>,
-                ];
-              }
-
-              return tracking.slice(0, 3).map((entry, index) => (
-                <div key={`${delivery.id}-${index}`} className="rounded-2xl bg-muted p-4 text-sm">
-                  <p className="font-semibold">Pedido {delivery.order_id.slice(0, 8)}</p>
-                  <p className="text-foreground/70">
-                    {String(entry.actor ?? "sistema")} · entrega {String(entry.deliveryStatus ?? "n/a")} · pedido {String(entry.orderStatus ?? "n/a")}
-                  </p>
-                </div>
-              ));
-            })}
+          <h2 className="text-xl font-bold">Courier ao vivo</h2>
+          {liveCourierLocation ? (
+            <iframe
+              title="Mapa do courier"
+              className="mt-4 h-72 w-full rounded-2xl border"
+              src={buildOsmEmbedUrl(Number(liveCourierLocation.latitude), Number(liveCourierLocation.longitude))}
+            />
+          ) : (
+            <div className="mt-4 rounded-2xl bg-muted p-4 text-sm text-foreground/70">Nenhum courier enviando posição ao vivo neste momento.</div>
+          )}
+          <div className="mt-4 space-y-2 text-sm">
+            <p>Pedido rastreado: {liveOrder ? liveOrder.id.slice(0, 8) : "indisponível"}</p>
+            <p>Distância estimada: {liveDistanceKm !== null ? `${liveDistanceKm.toFixed(2)} km` : "indisponível"}</p>
+            <p>ETA ao vivo: {liveEta !== null ? `${liveEta} min` : "indisponível"}</p>
           </div>
         </article>
       </section>
+
+      {profile?.role === "admin" ? (
+        <section className="mt-6 rounded-[28px] border bg-card p-6 shadow-soft">
+          <h2 className="text-xl font-bold">Trilha de Auditoria</h2>
+          <div className="mt-4 space-y-3">
+            {auditQuery.data?.logs.map((log) => (
+              <div key={log.id} className="rounded-2xl bg-muted p-4 text-sm">
+                <p className="font-semibold">{log.action}</p>
+                <p className="text-foreground/70">
+                  {log.entity_type} · {log.entity_id} · {new Date(log.created_at).toLocaleString("pt-BR")}
+                </p>
+              </div>
+            ))}
+          </div>
+        </section>
+      ) : null}
 
       <section className="mt-6 rounded-[28px] border bg-card p-6 shadow-soft">
         <h2 className="text-xl font-bold">Realtime operacional</h2>

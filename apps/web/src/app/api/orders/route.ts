@@ -15,6 +15,8 @@ const orderSchema = z.object({
     neighborhood: z.string().min(2),
     city: z.string().min(2),
     number: z.string().optional(),
+    latitude: z.number().optional(),
+    longitude: z.number().optional(),
   }),
   distanceKm: z.number().min(0).optional(),
 });
@@ -195,4 +197,3 @@ export async function POST(request: Request) {
     return NextResponse.json({ error: message }, { status: 400 });
   }
 }
-

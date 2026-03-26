@@ -1,11 +1,20 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Button } from "@/components/ui/button";
 import { useAuth } from "@/lib/auth";
-import { getAdminProducts, getAdminStores, updateAdminProduct, updateAdminStore, uploadAdminAsset } from "@/lib/queries";
+import { prepareImages } from "@/lib/image-processing";
+import {
+  deleteAdminMediaAsset,
+  getAdminMediaAssets,
+  getAdminProducts,
+  getAdminStores,
+  updateAdminProduct,
+  updateAdminStore,
+  uploadAdminAsset,
+} from "@/lib/queries";
 
 export default function AdminMediaPage() {
   const { accessToken, user } = useAuth();
@@ -13,37 +22,64 @@ export default function AdminMediaPage() {
   const [storeId, setStoreId] = useState("");
   const [productId, setProductId] = useState("");
 
-  const storesQuery = useQuery({
-    queryKey: ["admin-stores", accessToken],
-    queryFn: () => getAdminStores(accessToken),
-    enabled: Boolean(accessToken),
+  const storesQuery = useQuery({ queryKey: ["admin-stores", accessToken], queryFn: () => getAdminStores(accessToken), enabled: Boolean(accessToken) });
+  const productsQuery = useQuery({ queryKey: ["admin-products", accessToken], queryFn: () => getAdminProducts(accessToken), enabled: Boolean(accessToken) });
+  const storeAssetsQuery = useQuery({
+    queryKey: ["admin-media-assets", "store", storeId, accessToken],
+    queryFn: () => getAdminMediaAssets(accessToken, "store", storeId),
+    enabled: Boolean(accessToken && storeId),
+  });
+  const productAssetsQuery = useQuery({
+    queryKey: ["admin-media-assets", "product", productId, accessToken],
+    queryFn: () => getAdminMediaAssets(accessToken, "product", productId),
+    enabled: Boolean(accessToken && productId),
   });
 
-  const productsQuery = useQuery({
-    queryKey: ["admin-products", accessToken],
-    queryFn: () => getAdminProducts(accessToken),
-    enabled: Boolean(accessToken),
-  });
-
-  const storeImageMutation = useMutation({
-    mutationFn: async ({ id, file }: { id: string; file: File }) => {
-      const upload = await uploadAdminAsset(accessToken, { entityType: "stores", entityId: id, file });
-      return updateAdminStore(accessToken, id, { logoUrl: upload.publicUrl });
+  const uploadMutation = useMutation({
+    mutationFn: async ({
+      entityType,
+      entityId,
+      files,
+    }: {
+      entityType: "stores" | "products";
+      entityId: string;
+      files: FileList;
+    }) => {
+      const prepared = await prepareImages(files, entityType === "stores" ? "landscape" : "square");
+      return Promise.all(prepared.map((file) => uploadAdminAsset(accessToken, { entityType, entityId, file })));
     },
+    onSuccess: async (_data, variables) => {
+      if (variables.entityType === "stores") {
+        await queryClient.invalidateQueries({ queryKey: ["admin-media-assets", "store", variables.entityId] });
+      } else {
+        await queryClient.invalidateQueries({ queryKey: ["admin-media-assets", "product", variables.entityId] });
+      }
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (mediaAssetId: string) => deleteAdminMediaAsset(accessToken, mediaAssetId),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ["admin-media-assets"] });
+    },
+  });
+
+  const setPrimaryStoreMutation = useMutation({
+    mutationFn: (url: string) => updateAdminStore(accessToken, storeId, { logoUrl: url }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["admin-stores"] });
     },
   });
 
-  const productImageMutation = useMutation({
-    mutationFn: async ({ id, file }: { id: string; file: File }) => {
-      const upload = await uploadAdminAsset(accessToken, { entityType: "products", entityId: id, file });
-      return updateAdminProduct(accessToken, id, { imageUrl: upload.publicUrl });
-    },
+  const setPrimaryProductMutation = useMutation({
+    mutationFn: (url: string) => updateAdminProduct(accessToken, productId, { imageUrl: url }),
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ["admin-products"] });
     },
   });
+
+  const selectedStore = useMemo(() => storesQuery.data?.stores.find((store) => store.id === storeId) ?? null, [storesQuery.data, storeId]);
+  const selectedProduct = useMemo(() => productsQuery.data?.products.find((product) => product.id === productId) ?? null, [productsQuery.data, productId]);
 
   if (!user) {
     return (
@@ -60,12 +96,12 @@ export default function AdminMediaPage() {
   }
 
   return (
-    <main className="mx-auto min-h-screen max-w-5xl px-4 py-8 sm:px-6">
+    <main className="mx-auto min-h-screen max-w-6xl px-4 py-8 sm:px-6">
       <section className="rounded-[32px] border bg-card p-6 shadow-soft">
         <div className="flex items-start justify-between gap-4">
           <div>
             <h1 className="text-3xl font-extrabold">Mídia do Catálogo</h1>
-            <p className="mt-2 text-sm text-foreground/70">Uploads via Supabase Storage com bucket público `merchant-assets`.</p>
+            <p className="mt-2 text-sm text-foreground/70">Upload múltiplo com crop central e compressão WebP antes do envio ao Supabase Storage.</p>
           </div>
           <div className="flex gap-3">
             <Button asChild variant="outline">
@@ -80,7 +116,7 @@ export default function AdminMediaPage() {
 
       <section className="mt-6 grid gap-6 lg:grid-cols-2">
         <article className="rounded-[28px] border bg-card p-6 shadow-soft">
-          <h2 className="text-xl font-bold">Imagem da Loja</h2>
+          <h2 className="text-xl font-bold">Galeria da Loja</h2>
           <div className="mt-4 grid gap-3">
             <select className="rounded-2xl border bg-background px-4 py-3 outline-none" value={storeId} onChange={(event) => setStoreId(event.target.value)}>
               <option value="">Selecione a loja</option>
@@ -89,24 +125,30 @@ export default function AdminMediaPage() {
               ))}
             </select>
             <label className="grid gap-2 text-sm font-semibold">
-              Arquivo da loja
-              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file && storeId) storeImageMutation.mutate({ id: storeId, file });
+              Enviar múltiplas imagens da loja
+              <input type="file" multiple accept="image/png,image/jpeg,image/webp" onChange={(event) => {
+                if (event.target.files?.length && storeId) {
+                  uploadMutation.mutate({ entityType: "stores", entityId: storeId, files: event.target.files });
+                }
               }} />
             </label>
-            {storesQuery.data?.stores.find((store) => store.id === storeId)?.logo_url ? (
-              <img
-                src={storesQuery.data.stores.find((store) => store.id === storeId)?.logo_url ?? ""}
-                alt="Preview da loja"
-                className="h-40 w-full rounded-2xl object-cover"
-              />
-            ) : null}
+            {selectedStore?.logo_url ? <img src={selectedStore.logo_url} alt="Imagem principal da loja" className="h-40 w-full rounded-2xl object-cover" /> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {storeAssetsQuery.data?.assets.map((asset) => (
+                <div key={asset.id} className="rounded-2xl bg-muted p-3">
+                  <img src={asset.public_url} alt="Asset da loja" className="h-32 w-full rounded-xl object-cover" />
+                  <div className="mt-3 flex gap-2">
+                    <Button variant="outline" onClick={() => setPrimaryStoreMutation.mutate(asset.public_url)}>Definir principal</Button>
+                    <Button variant="ghost" onClick={() => deleteMutation.mutate(asset.id)}>Excluir</Button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </article>
 
         <article className="rounded-[28px] border bg-card p-6 shadow-soft">
-          <h2 className="text-xl font-bold">Imagem do Produto</h2>
+          <h2 className="text-xl font-bold">Galeria do Produto</h2>
           <div className="mt-4 grid gap-3">
             <select className="rounded-2xl border bg-background px-4 py-3 outline-none" value={productId} onChange={(event) => setProductId(event.target.value)}>
               <option value="">Selecione o produto</option>
@@ -115,19 +157,25 @@ export default function AdminMediaPage() {
               ))}
             </select>
             <label className="grid gap-2 text-sm font-semibold">
-              Arquivo do produto
-              <input type="file" accept="image/png,image/jpeg,image/webp" onChange={(event) => {
-                const file = event.target.files?.[0];
-                if (file && productId) productImageMutation.mutate({ id: productId, file });
+              Enviar múltiplas imagens do produto
+              <input type="file" multiple accept="image/png,image/jpeg,image/webp" onChange={(event) => {
+                if (event.target.files?.length && productId) {
+                  uploadMutation.mutate({ entityType: "products", entityId: productId, files: event.target.files });
+                }
               }} />
             </label>
-            {productsQuery.data?.products.find((product) => product.id === productId)?.image_url ? (
-              <img
-                src={productsQuery.data.products.find((product) => product.id === productId)?.image_url ?? ""}
-                alt="Preview do produto"
-                className="h-40 w-full rounded-2xl object-cover"
-              />
-            ) : null}
+            {selectedProduct?.image_url ? <img src={selectedProduct.image_url} alt="Imagem principal do produto" className="h-40 w-full rounded-2xl object-cover" /> : null}
+            <div className="grid gap-3 sm:grid-cols-2">
+              {productAssetsQuery.data?.assets.map((asset) => (
+                <div key={asset.id} className="rounded-2xl bg-muted p-3">
+                  <img src={asset.public_url} alt="Asset do produto" className="h-32 w-full rounded-xl object-cover" />
+                  <div className="mt-3 flex gap-2">
+                    <Button variant="outline" onClick={() => setPrimaryProductMutation.mutate(asset.public_url)}>Definir principal</Button>
+                    <Button variant="ghost" onClick={() => deleteMutation.mutate(asset.id)}>Excluir</Button>
+                  </div>
+                </div>
+              ))}
+            </div>
           </div>
         </article>
       </section>
